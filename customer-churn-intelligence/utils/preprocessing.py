@@ -12,7 +12,7 @@ This module provides an end-to-end preprocessing pipeline that:
 - Persists all fitted encoders, scalers, and feature names for inference
 """
 
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import joblib
 import numpy as np
@@ -328,7 +328,9 @@ def build_preprocessing_report(
 
 
 def preprocess_data(
-    df: pd.DataFrame, fit: bool = True, save_artifacts: bool = True
+    df: pd.DataFrame, fit: bool = True, save_artifacts: bool = True,
+    encoders: Optional[Dict[str, LabelEncoder]] = None,
+    scaler: Optional[StandardScaler] = None,
 ) -> Dict:
     """
     Execute the full preprocessing pipeline.
@@ -338,9 +340,16 @@ def preprocess_data(
     df : pd.DataFrame
         Raw customer churn dataframe.
     fit : bool, default=True
-        If True, fit encoders and scalers. If False, load them from disk.
+        If True, fit encoders and scalers. If False, load them from disk
+        (or use provided ``encoders``/``scaler`` arguments).
     save_artifacts : bool, default=True
         Whether to persist encoders, scaler, and feature names to disk.
+    encoders : Optional[Dict[str, LabelEncoder]]
+        Pre-loaded label encoders (used when fit=False). If None and fit=False,
+        loads from disk.
+    scaler : Optional[StandardScaler]
+        Pre-loaded scaler (used when fit=False). If None and fit=False, loads
+        from disk.
 
     Returns
     -------
@@ -365,19 +374,31 @@ def preprocess_data(
     feature_df = df.drop(columns=[TARGET_COLUMN, ID_COLUMN], errors="ignore")
 
     if fit:
-        feature_df, encoders = _encode_features(feature_df, fit=True)
+        feature_df, fitted_encoders = _encode_features(feature_df, fit=True)
+        encoders = fitted_encoders
     else:
-        encoders = joblib.load(LABEL_ENCODERS_FILE)
-        feature_df, encoders = _encode_features(feature_df, fit=False, encoders=encoders)
+        if encoders is None:
+            try:
+                encoders = joblib.load(LABEL_ENCODERS_FILE)
+            except FileNotFoundError:
+                logger.error(f"Missing encoder file: {LABEL_ENCODERS_FILE}")
+                raise
+        feature_df, _ = _encode_features(feature_df, fit=False, encoders=encoders)
 
     feature_names = feature_df.columns.tolist()
     numerical_present = [c for c in NUMERICAL_COLUMNS if c in feature_df.columns]
 
     if fit:
-        feature_df, scaler = _scale_features(feature_df, numerical_present, fit=True)
+        feature_df, fitted_scaler = _scale_features(feature_df, numerical_present, fit=True)
+        scaler = fitted_scaler
     else:
-        scaler = joblib.load(SCALER_FILE)
-        feature_df, scaler = _scale_features(feature_df, numerical_present, fit=False, scaler=scaler)
+        if scaler is None:
+            try:
+                scaler = joblib.load(SCALER_FILE)
+            except FileNotFoundError:
+                logger.error(f"Missing scaler file: {SCALER_FILE}")
+                raise
+        feature_df, _ = _scale_features(feature_df, numerical_present, fit=False, scaler=scaler)
 
     X = feature_df.values
     if y is not None:

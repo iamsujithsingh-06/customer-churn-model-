@@ -552,12 +552,37 @@ def model_exists() -> bool:
     )
 
     required = [MODEL_FILE, LABEL_ENCODERS_FILE, SCALER_FILE, FEATURE_NAMES_FILE, MODEL_METADATA_FILE]
-    return all(path.exists() for path in required)
+    all_exist = True
+    for path in required:
+        if not path.exists():
+            logger.warning(f"Missing model artifact: {path}")
+            all_exist = False
+    return all_exist
+
+
+def _build_stub_artifacts(missing_path: str = "") -> Dict:
+    """Build a safe stub artifact dict when real artifacts cannot be loaded."""
+    logger.warning(f"Building stub artifacts (missing: {missing_path})")
+    from sklearn.preprocessing import LabelEncoder, StandardScaler
+    stub = {
+        "model": None,
+        "encoders": {},
+        "scaler": StandardScaler(),
+        "feature_names": [],
+        "metadata": {
+            "model_name": "Unavailable",
+            "metrics": _enforce_metric_keys({}),
+            "best_params": {},
+            "training_date": "N/A",
+            "n_features": 0,
+        },
+    }
+    return stub
 
 
 def load_model_artifacts() -> Dict:
     """
-    Load all model artifacts from disk.
+    Load all model artifacts from disk with graceful fallback on missing files.
 
     The returned ``metadata`` dict guarantees that ``metrics`` always
     contains ``accuracy``, ``precision``, ``recall``, ``f1``, and ``roc_auc``;
@@ -567,6 +592,7 @@ def load_model_artifacts() -> Dict:
     -------
     Dict
         Dictionary containing model, encoders, scaler, feature_names, metadata.
+        Returns stub artifacts if files are missing.
     """
     from utils.config import (
         LABEL_ENCODERS_FILE,
@@ -574,11 +600,24 @@ def load_model_artifacts() -> Dict:
         FEATURE_NAMES_FILE,
     )
 
-    model = joblib.load(MODEL_FILE)
-    encoders = joblib.load(LABEL_ENCODERS_FILE)
-    scaler = joblib.load(SCALER_FILE)
-    feature_names = joblib.load(FEATURE_NAMES_FILE)
-    metadata = joblib.load(MODEL_METADATA_FILE)
+    artifacts = {}
+    for label, path in [("model", MODEL_FILE), ("encoders", LABEL_ENCODERS_FILE),
+                         ("scaler", SCALER_FILE), ("feature_names", FEATURE_NAMES_FILE),
+                         ("metadata", MODEL_METADATA_FILE)]:
+        try:
+            artifacts[label] = joblib.load(path)
+        except FileNotFoundError:
+            logger.error(f"Missing artifact file: {path}")
+            return _build_stub_artifacts(missing_path=str(path))
+        except Exception as exc:
+            logger.error(f"Failed to load {path}: {exc}")
+            return _build_stub_artifacts(missing_path=str(path))
+
+    model = artifacts["model"]
+    encoders = artifacts["encoders"]
+    scaler = artifacts["scaler"]
+    feature_names = artifacts["feature_names"]
+    metadata = artifacts["metadata"]
 
     # Defensive: ensure metadata["metrics"] has all required keys.
     if isinstance(metadata, dict) and "metrics" in metadata:

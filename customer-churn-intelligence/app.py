@@ -176,6 +176,7 @@ def _train_models(df: pd.DataFrame) -> dict:
 def ensure_artifacts(df: pd.DataFrame) -> dict:
     """
     Make sure model artifacts are available, training if necessary.
+    Never crashes — returns stub artifacts on failure with a Streamlit warning.
 
     Parameters
     ----------
@@ -185,14 +186,32 @@ def ensure_artifacts(df: pd.DataFrame) -> dict:
     Returns
     -------
     dict
-        Loaded artifacts.
+        Loaded artifacts (or stub artifacts if training fails).
     """
     if not model_exists():
         with st.spinner("Training churn model (first run)... This may take a minute."):
             start = time.time()
-            _train_models(df)
-            st.success(f"Model trained successfully in {time.time() - start:.1f}s")
-    return cached_load_artifacts()
+            result = _train_models(df)
+            elapsed = time.time() - start
+            if model_exists():
+                st.success(f"Model trained successfully in {elapsed:.1f}s")
+            else:
+                logger.error(f"Training completed in {elapsed:.1f}s but artifacts are still missing.")
+                logger.error(f"Result keys: {list(result.keys()) if isinstance(result, dict) else 'N/A'}")
+                logger.error(f"Best model: {result.get('best_model_name', 'N/A') if isinstance(result, dict) else 'N/A'}")
+                st.warning(
+                    "Model training did not produce usable artifacts. "
+                    "The app will run with limited functionality. "
+                    "Check the error logs for details."
+                )
+
+    artifacts = cached_load_artifacts()
+    if artifacts.get("model") is None:
+        st.warning(
+            "No trained model available. Prediction and risk analysis features "
+            "will use fallback values. Upload a dataset or retrain via the sidebar."
+        )
+    return artifacts
 
 
 def render_sidebar() -> tuple:

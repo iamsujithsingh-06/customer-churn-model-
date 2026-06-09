@@ -91,21 +91,32 @@ def predict_batch(df: pd.DataFrame, artifacts: Dict) -> pd.DataFrame:
     df : pd.DataFrame
         Customer dataframe.
     artifacts : Dict
-        Loaded model artifacts.
+        Loaded model artifacts (model, encoders, scaler, feature_names).
 
     Returns
     -------
     pd.DataFrame
         Dataframe augmented with churn predictions and risk levels.
     """
-    model = artifacts["model"]
-    encoders = artifacts["encoders"]
-    scaler = artifacts["scaler"]
-    feature_names = artifacts["feature_names"]
+    model = artifacts.get("model")
+    if model is None:
+        logger.error("predict_batch called with no model in artifacts.")
+        result_df = df.copy().reset_index(drop=True)
+        result_df["churn_probability"] = 0.0
+        result_df["churn_prediction"] = "No"
+        result_df["risk_level"] = "LOW RISK"
+        return result_df
+
+    encoders = artifacts.get("encoders", {})
+    scaler = artifacts.get("scaler")
+    feature_names = artifacts.get("feature_names", [])
 
     from utils.preprocessing import preprocess_data
 
-    preprocessed = preprocess_data(df, fit=False, save_artifacts=False)
+    preprocessed = preprocess_data(
+        df, fit=False, save_artifacts=False,
+        encoders=encoders, scaler=scaler,
+    )
     X = preprocessed["X_full"]
     probabilities = model.predict_proba(X)[:, 1]
     predictions = model.predict(X)
