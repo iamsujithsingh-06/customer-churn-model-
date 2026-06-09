@@ -8,9 +8,11 @@ This module handles automatic dataset acquisition through multiple channels:
 4. Streamlit file upload fallback (handled in app.py)
 """
 
+from io import StringIO
 from pathlib import Path
 from typing import Optional, Tuple
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -125,7 +127,6 @@ def _download_from_github(url: str) -> Optional[pd.DataFrame]:
         response = requests.get(url, timeout=30)
         response.raise_for_status()
 
-        from io import StringIO
         df = pd.read_csv(StringIO(response.text))
         logger.info(f"Successfully downloaded dataset. Shape: {df.shape}")
         return df
@@ -298,8 +299,6 @@ def _generate_synthetic_dataset(n_samples: int = 7043) -> pd.DataFrame:
     pd.DataFrame
         Synthetic dataset with the same schema as the original Telco data.
     """
-    import numpy as np
-
     np.random.seed(42)
 
     customer_ids = [f"SYN-{i:05d}" for i in range(n_samples)]

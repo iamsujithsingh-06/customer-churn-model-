@@ -4,18 +4,19 @@ Customer Prediction page for the Customer Churn Intelligence Platform.
 Accepts a customer profile, predicts churn, and provides recommendations.
 """
 
-from typing import Dict
+from typing import Dict, Tuple
 
 import pandas as pd
 import streamlit as st
 
+from utils.config import setup_logger
 from utils.prediction import predict_churn
 from utils.recommendations import get_recommendations
 
-logger = st.logger.get_logger(__name__) if hasattr(st, "logger") else None
+logger = setup_logger(__name__)
 
 
-def _build_input_form() -> Dict:
+def _build_input_form() -> Tuple[Dict, bool]:
     """
     Render the Streamlit form for capturing customer input.
 
@@ -165,31 +166,24 @@ def _render_recommendation_card(probability: float) -> None:
 
 
 def _render_similar_customers(predictions_df: pd.DataFrame, record: Dict) -> None:
-    """
-    Show similar customers from the existing base for context.
-
-    Parameters
-    ----------
-    predictions_df : pd.DataFrame
-        Full predictions dataframe.
-    record : Dict
-        The customer record just predicted.
-    """
     st.markdown("---")
     st.subheader("👥 Similar Customers (Context)")
-    similar = predictions_df.copy()
-    if "Contract" in record:
-        similar = similar[similar["Contract"] == record["Contract"]]
-    if "InternetService" in record:
-        similar = similar[similar["InternetService"] == record["InternetService"]]
-    similar = similar.sort_values("churn_probability", ascending=False).head(5)
-    if similar.empty:
-        similar = predictions_df.sort_values("churn_probability", ascending=False).head(5)
-    similar_display = similar[
-        ["customerID", "Contract", "tenure", "MonthlyCharges", "churn_probability", "risk_level"]
-    ].copy()
-    similar_display["churn_probability"] = (similar_display["churn_probability"] * 100).round(2)
-    st.dataframe(similar_display, use_container_width=True)
+    try:
+        similar = predictions_df.copy()
+        if "Contract" in record and "Contract" in similar.columns:
+            similar = similar[similar["Contract"] == record["Contract"]]
+        if "InternetService" in record and "InternetService" in similar.columns:
+            similar = similar[similar["InternetService"] == record["InternetService"]]
+        similar = similar.sort_values("churn_probability", ascending=False).head(5)
+        if similar.empty:
+            similar = predictions_df.sort_values("churn_probability", ascending=False).head(5)
+        cols = [c for c in ["customerID", "Contract", "tenure", "MonthlyCharges", "churn_probability", "risk_level"] if c in similar.columns]
+        similar_display = similar[cols].copy()
+        if "churn_probability" in similar_display.columns:
+            similar_display["churn_probability"] = (similar_display["churn_probability"] * 100).round(2)
+        st.dataframe(similar_display, use_container_width=True)
+    except Exception as exc:
+        st.warning(f"Could not load similar customers: {exc}")
 
 
 def render(artifacts: dict, predictions_df: pd.DataFrame) -> None:
@@ -224,19 +218,33 @@ def render(artifacts: dict, predictions_df: pd.DataFrame) -> None:
     if "last_prediction" in st.session_state:
         st.markdown("---")
         st.subheader("📋 Prediction Result")
-        _render_prediction_card(st.session_state["last_prediction"])
-        _render_recommendation_card(st.session_state["last_prediction"]["churn_probability"])
-        _render_similar_customers(predictions_df, st.session_state.get("last_record", {}))
+        try:
+            _render_prediction_card(st.session_state["last_prediction"])
+        except Exception as exc:
+            st.error(f"Could not render prediction result: {exc}")
+        try:
+            _render_recommendation_card(st.session_state["last_prediction"]["churn_probability"])
+        except Exception as exc:
+            st.warning(f"Could not render recommendations: {exc}")
+        try:
+            _render_similar_customers(predictions_df, st.session_state.get("last_record", {}))
+        except Exception as exc:
+            st.warning(f"Could not render similar customers: {exc}")
 
         # Export
         st.markdown("---")
         st.subheader("📥 Export This Prediction")
-        export_df = pd.DataFrame([{**st.session_state["last_record"], **st.session_state["last_prediction"]}])
-        csv = export_df.to_csv(index=False).encode("utf-8")
-        st.download_button(
-            "Download Prediction (CSV)",
-            data=csv,
-            file_name="single_customer_prediction.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
+        try:
+            last_record = st.session_state.get("last_record", {})
+            last_pred = st.session_state["last_prediction"]
+            export_df = pd.DataFrame([{**last_record, **last_pred}])
+            csv = export_df.to_csv(index=False).encode("utf-8")
+            st.download_button(
+                "Download Prediction (CSV)",
+                data=csv,
+                file_name="single_customer_prediction.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        except Exception as exc:
+            st.warning(f"Could not export prediction: {exc}")

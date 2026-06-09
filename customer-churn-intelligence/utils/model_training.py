@@ -8,7 +8,7 @@ This module:
 - Persists the best model, encoders, scaler, and metadata to disk
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Tuple
 
 import joblib
@@ -145,7 +145,6 @@ def _get_xgboost_model() -> Tuple[object, Dict]:
         XGBClassifier(
             random_state=RANDOM_STATE,
             n_estimators=100,
-            use_label_encoder=False,
             eval_metric="logloss",
         ),
         XGBOOST_PARAMS,
@@ -427,7 +426,7 @@ def save_model_artifacts(
         "model_name": model_name,
         "metrics": safe_metrics,
         "best_params": best_params or {},
-        "training_date": datetime.utcnow().isoformat(),
+        "training_date": datetime.now(timezone.utc).isoformat(),
         "n_features": len(feature_names) if feature_names is not None else 0,
         "feature_names": feature_names,
     }

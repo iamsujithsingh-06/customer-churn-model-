@@ -23,19 +23,6 @@ from utils.explainability import (
 
 
 def _apply_filters(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Apply sidebar-style filters to the dataframe.
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Input dataframe.
-
-    Returns
-    -------
-    pd.DataFrame
-        Filtered dataframe.
-    """
     st.sidebar.markdown("##### 🔍 Filters")
     filtered = df.copy()
 
@@ -60,23 +47,31 @@ def _apply_filters(df: pd.DataFrame) -> pd.DataFrame:
     return filtered
 
 
-def render(df: pd.DataFrame, predictions_df: pd.DataFrame) -> None:
-    """
-    Render the analytics page.
+def _render_chart_section(
+    title: str, plot_func, df: pd.DataFrame, insight_key: str, filename: str
+) -> None:
+    st.subheader(title)
+    try:
+        fig = plot_func(df)
+        st.plotly_chart(fig, use_container_width=True)
+        st.info(get_business_insight(insight_key))
+        st.download_button(
+            "📥 Download chart (HTML)",
+            data=fig_to_html(fig),
+            file_name=filename,
+            mime="text/html",
+        )
+    except Exception as exc:
+        st.warning(f"Could not render this chart: {exc}")
+    st.markdown("---")
 
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Raw dataframe.
-    predictions_df : pd.DataFrame
-        Predictions dataframe.
-    """
+
+def render(df: pd.DataFrame, predictions_df: pd.DataFrame) -> None:
     st.title("📈 Analytics")
     st.markdown(
         "Interactive exploratory analysis of customer behavior and churn patterns."
     )
 
-    # Use the predictions dataframe to ensure segment is available
     if "segment" in predictions_df.columns and "segment" not in df.columns:
         merged = df.merge(
             predictions_df[["customerID", "segment", "churn_probability"]],
@@ -89,143 +84,72 @@ def render(df: pd.DataFrame, predictions_df: pd.DataFrame) -> None:
     filtered = _apply_filters(merged)
     st.markdown(f"**{len(filtered):,}** customers match the active filters.")
 
-    # ------------------------------------------------------------------------
-    # Section 1: Churn Distribution
-    # ------------------------------------------------------------------------
-    st.subheader("1️⃣ Churn Distribution")
-    fig1 = plot_churn_distribution(filtered)
-    st.plotly_chart(fig1, use_container_width=True)
-    st.info(get_business_insight("churn_distribution"))
-    st.download_button(
-        "📥 Download chart (HTML)",
-        data=fig_to_html(fig1),
-        file_name="churn_distribution.html",
-        mime="text/html",
+    _render_chart_section(
+        "1️⃣ Churn Distribution",
+        plot_churn_distribution,
+        filtered,
+        "churn_distribution",
+        "churn_distribution.html",
+    )
+    _render_chart_section(
+        "2️⃣ Contract Type vs. Churn",
+        plot_contract_churn,
+        filtered,
+        "contract_churn",
+        "contract_churn.html",
+    )
+    _render_chart_section(
+        "3️⃣ Monthly Charges vs. Churn",
+        plot_monthly_charges_box,
+        filtered,
+        "monthly_charges",
+        "monthly_charges.html",
+    )
+    _render_chart_section(
+        "4️⃣ Tenure vs. Churn",
+        plot_tenure_distribution,
+        filtered,
+        "tenure",
+        "tenure_churn.html",
+    )
+    _render_chart_section(
+        "5️⃣ Internet Service Analysis",
+        plot_internet_service,
+        filtered,
+        "internet_service",
+        "internet_service.html",
+    )
+    _render_chart_section(
+        "6️⃣ Payment Method Analysis",
+        plot_payment_method,
+        filtered,
+        "payment_method",
+        "payment_method.html",
+    )
+    _render_chart_section(
+        "7️⃣ Correlation Heatmap",
+        plot_correlation_heatmap,
+        filtered,
+        "correlation",
+        "correlation_heatmap.html",
+    )
+    _render_chart_section(
+        "8️⃣ Demographic Analysis",
+        plot_demographics,
+        filtered,
+        "demographics",
+        "demographics.html",
     )
 
-    st.markdown("---")
-
-    # ------------------------------------------------------------------------
-    # Section 2: Contract Type vs. Churn
-    # ------------------------------------------------------------------------
-    st.subheader("2️⃣ Contract Type vs. Churn")
-    fig2 = plot_contract_churn(filtered)
-    st.plotly_chart(fig2, use_container_width=True)
-    st.info(get_business_insight("contract_churn"))
-    st.download_button(
-        "📥 Download chart (HTML)",
-        data=fig_to_html(fig2),
-        file_name="contract_churn.html",
-        mime="text/html",
-    )
-
-    st.markdown("---")
-
-    # ------------------------------------------------------------------------
-    # Section 3: Monthly Charges vs. Churn
-    # ------------------------------------------------------------------------
-    st.subheader("3️⃣ Monthly Charges vs. Churn")
-    fig3 = plot_monthly_charges_box(filtered)
-    st.plotly_chart(fig3, use_container_width=True)
-    st.info(get_business_insight("monthly_charges"))
-    st.download_button(
-        "📥 Download chart (HTML)",
-        data=fig_to_html(fig3),
-        file_name="monthly_charges.html",
-        mime="text/html",
-    )
-
-    st.markdown("---")
-
-    # ------------------------------------------------------------------------
-    # Section 4: Tenure vs. Churn
-    # ------------------------------------------------------------------------
-    st.subheader("4️⃣ Tenure vs. Churn")
-    fig4 = plot_tenure_distribution(filtered)
-    st.plotly_chart(fig4, use_container_width=True)
-    st.info(get_business_insight("tenure"))
-    st.download_button(
-        "📥 Download chart (HTML)",
-        data=fig_to_html(fig4),
-        file_name="tenure_churn.html",
-        mime="text/html",
-    )
-
-    st.markdown("---")
-
-    # ------------------------------------------------------------------------
-    # Section 5: Internet Service Analysis
-    # ------------------------------------------------------------------------
-    st.subheader("5️⃣ Internet Service Analysis")
-    fig5 = plot_internet_service(filtered)
-    st.plotly_chart(fig5, use_container_width=True)
-    st.info(get_business_insight("internet_service"))
-    st.download_button(
-        "📥 Download chart (HTML)",
-        data=fig_to_html(fig5),
-        file_name="internet_service.html",
-        mime="text/html",
-    )
-
-    st.markdown("---")
-
-    # ------------------------------------------------------------------------
-    # Section 6: Payment Method
-    # ------------------------------------------------------------------------
-    st.subheader("6️⃣ Payment Method Analysis")
-    fig6 = plot_payment_method(filtered)
-    st.plotly_chart(fig6, use_container_width=True)
-    st.info(get_business_insight("payment_method"))
-    st.download_button(
-        "📥 Download chart (HTML)",
-        data=fig_to_html(fig6),
-        file_name="payment_method.html",
-        mime="text/html",
-    )
-
-    st.markdown("---")
-
-    # ------------------------------------------------------------------------
-    # Section 7: Correlation Heatmap
-    # ------------------------------------------------------------------------
-    st.subheader("7️⃣ Correlation Heatmap")
-    fig7 = plot_correlation_heatmap(filtered)
-    st.plotly_chart(fig7, use_container_width=True)
-    st.info(get_business_insight("correlation"))
-    st.download_button(
-        "📥 Download chart (HTML)",
-        data=fig_to_html(fig7),
-        file_name="correlation_heatmap.html",
-        mime="text/html",
-    )
-
-    st.markdown("---")
-
-    # ------------------------------------------------------------------------
-    # Section 8: Demographics
-    # ------------------------------------------------------------------------
-    st.subheader("8️⃣ Demographic Analysis")
-    fig8 = plot_demographics(filtered)
-    st.plotly_chart(fig8, use_container_width=True)
-    st.info(get_business_insight("demographics"))
-    st.download_button(
-        "📥 Download chart (HTML)",
-        data=fig_to_html(fig8),
-        file_name="demographics.html",
-        mime="text/html",
-    )
-
-    st.markdown("---")
-
-    # ------------------------------------------------------------------------
-    # Batch export
-    # ------------------------------------------------------------------------
     st.subheader("📥 Export Full Analytics Report")
-    csv = filtered.to_csv(index=False).encode("utf-8")
-    st.download_button(
-        "Download filtered dataset (CSV)",
-        data=csv,
-        file_name="filtered_churn_dataset.csv",
-        mime="text/csv",
-        use_container_width=True,
-    )
+    try:
+        csv = filtered.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            "Download filtered dataset (CSV)",
+            data=csv,
+            file_name="filtered_churn_dataset.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+    except Exception as exc:
+        st.warning(f"Could not export dataset: {exc}")

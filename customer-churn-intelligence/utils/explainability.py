@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import shap
 
 from utils.config import PRIMARY_COLOR, SECONDARY_COLOR, setup_logger
@@ -364,8 +365,6 @@ def plot_demographics(df: pd.DataFrame) -> go.Figure:
     go.Figure
         Plotly figure with 2x2 subplots.
     """
-    from plotly.subplots import make_subplots
-
     demographic_features = ["gender", "SeniorCitizen", "Partner", "Dependents"]
     fig = make_subplots(
         rows=2,

@@ -29,6 +29,7 @@ from utils.config import (
 )
 from utils.dataset_loader import get_dataset_info, load_dataset
 from utils.model_training import (
+    _enforce_metric_keys,
     load_model_artifacts,
     model_exists,
     run_full_training_pipeline,
@@ -109,14 +110,9 @@ st.markdown(
 # Cached resource loaders
 # =============================================================================
 @st.cache_data(show_spinner="Loading dataset...")
-def cached_load_dataset(_upload_signature: str = "") -> pd.DataFrame:
+def cached_load_dataset() -> pd.DataFrame:
     """
     Load the dataset with caching to avoid repeat downloads.
-
-    Parameters
-    ----------
-    _upload_signature : str
-        Internal cache-busting argument (not user-facing).
 
     Returns
     -------
@@ -167,7 +163,6 @@ def _train_models(df: pd.DataFrame) -> dict:
     except Exception as exc:
         logger.error(f"Training pipeline failed: {exc}")
         # Return a defensive stub so the rest of the app doesn't crash.
-        from utils.model_training import _enforce_metric_keys
         result = {
             "comparison_df": None,
             "best_model": None,
@@ -200,7 +195,7 @@ def ensure_artifacts(df: pd.DataFrame) -> dict:
     return cached_load_artifacts()
 
 
-def render_sidebar() -> str:
+def render_sidebar() -> tuple:
     """
     Render the application sidebar and return the selected page.
 
@@ -251,6 +246,10 @@ def render_sidebar() -> str:
                     _train_models(st.session_state["raw_df"])
                 st.success("Model retrained successfully!")
                 st.cache_resource.clear()
+                st.cache_data.clear()
+                st.session_state.pop("predictions_df", None)
+                st.session_state["_needs_recompute"] = True
+                st.rerun()
             except Exception as exc:
                 st.error(f"Retraining failed: {exc}")
 
@@ -286,13 +285,13 @@ def main() -> None:
     if uploaded_file is not None:
         st.session_state["uploaded_file"] = uploaded_file
     uploaded = st.session_state.get("uploaded_file")
-    signature = f"{time.time()}" if uploaded is not None else "default"
 
     try:
         if uploaded is not None:
+            # Uploaded file - load directly (no cache, one-time per session)
             df = load_dataset(uploaded_file=uploaded)
         else:
-            df = cached_load_dataset(signature)
+            df = cached_load_dataset()
     except Exception as exc:
         st.error(
             f"""
@@ -316,27 +315,45 @@ def main() -> None:
     artifacts = ensure_artifacts(df)
     st.session_state["artifacts"] = artifacts
 
-    # Compute batch predictions for downstream pages
-    with st.spinner("Generating churn predictions for the customer base..."):
-        predictions_df = predict_batch(df, artifacts)
-    st.session_state["predictions_df"] = predictions_df
+    # Compute batch predictions if not already in session state
+    if "predictions_df" not in st.session_state:
+        with st.spinner("Generating churn predictions for the customer base..."):
+            try:
+                st.session_state["predictions_df"] = predict_batch(df, artifacts)
+            except Exception as exc:
+                st.error(f"Batch prediction failed: {exc}")
+                st.stop()
+    elif st.session_state.get("_needs_recompute", False):
+        with st.spinner("Generating churn predictions for the customer base..."):
+            try:
+                st.session_state["predictions_df"] = predict_batch(df, artifacts)
+                st.session_state["_needs_recompute"] = False
+            except Exception as exc:
+                st.error(f"Batch prediction failed: {exc}")
+                st.session_state["_needs_recompute"] = False
+                st.stop()
+    predictions_df = st.session_state["predictions_df"]
 
     # Route to selected page
-    if page == "Executive Dashboard":
-        from pages import dashboard
-        dashboard.render(predictions_df, st.session_state["dataset_info"])
-    elif page == "Customer Prediction":
-        from pages import prediction_page
-        prediction_page.render(artifacts, predictions_df)
-    elif page == "Analytics":
-        from pages import analytics
-        analytics.render(df, predictions_df)
-    elif page == "Explainability":
-        from pages import explainability_page
-        explainability_page.render(artifacts, predictions_df)
-    elif page == "Retention Center":
-        from pages import retention_center
-        retention_center.render(predictions_df)
+    try:
+        if page == "Executive Dashboard":
+            from pages import dashboard
+            dashboard.render(predictions_df, st.session_state["dataset_info"])
+        elif page == "Customer Prediction":
+            from pages import prediction_page
+            prediction_page.render(artifacts, predictions_df)
+        elif page == "Analytics":
+            from pages import analytics
+            analytics.render(df, predictions_df)
+        elif page == "Explainability":
+            from pages import explainability_page
+            explainability_page.render(artifacts, predictions_df)
+        elif page == "Retention Center":
+            from pages import retention_center
+            retention_center.render(predictions_df)
+    except Exception as exc:
+        st.error(f"An unexpected error occurred while rendering this page: {exc}")
+        logger.exception("Page render failed")
 
 
 if __name__ == "__main__":

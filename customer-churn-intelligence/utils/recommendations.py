@@ -9,12 +9,7 @@ from typing import Dict, List
 
 import pandas as pd
 
-from utils.config import (
-    HIGH_RISK_THRESHOLD,
-    LOW_RISK_THRESHOLD,
-    MEDIUM_RISK_THRESHOLD,
-    setup_logger,
-)
+from utils.config import setup_logger
 
 logger = setup_logger(__name__)
 

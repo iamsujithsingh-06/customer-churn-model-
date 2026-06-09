@@ -5,14 +5,18 @@ Renders SHAP-based global and local explanations and lets users inspect
 individual customer predictions.
 """
 
-from io import StringIO
+import io
+
+import matplotlib
+matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import shap
 import streamlit as st
 
-from utils.config import REPORTS_DIR
+from utils.config import REPORTS_DIR, setup_logger
 from utils.explainability import (
     compute_shap_values,
     explain_individual,
@@ -20,72 +24,41 @@ from utils.explainability import (
 )
 from utils.preprocessing import preprocess_data
 
+logger = setup_logger(__name__)
+
+_PREDICTION_COLS = {
+    "churn_probability", "churn_prediction", "risk_level", "segment",
+    "recommendation_tier", "churn_probability_pct", "retain_probability_pct",
+    "churn_prediction_label", "estimated_revenue_impact",
+    "expected_retention_uplift", "recommendation_title", "recommendation_actions",
+}
+
+
+@st.cache_data(show_spinner="Preprocessing data for SHAP...")
+def _cached_preprocess(_df_hash: str, df: pd.DataFrame, _fit: bool, _save: bool) -> np.ndarray:
+    existing = [c for c in _PREDICTION_COLS if c in df.columns]
+    clean_df = df.drop(columns=existing, errors="ignore") if existing else df
+    result = preprocess_data(clean_df, fit=_fit, save_artifacts=_save)
+    return result["X_full"]
+
 
 @st.cache_data(show_spinner="Computing SHAP values...")
-def cached_shap(_model_id: int, _model, X: np.ndarray, feature_names: list) -> np.ndarray:
-    """
-    Cache SHAP value computation.
-
-    Parameters
-    ----------
-    _model_id : int
-        Unique identifier (e.g., id(model)) to invalidate the cache.
-    _model : estimator
-        Trained model.
-    X : np.ndarray
-        Feature matrix.
-    feature_names : list
-        Feature names.
-
-    Returns
-    -------
-    np.ndarray
-        SHAP value matrix.
-    """
-    return compute_shap_values(_model, X, feature_names)
+def cached_shap(_model_id: int, _model, X_bytes: bytes, feature_names: tuple) -> np.ndarray:
+    """Cache SHAP value computation using bytes-serialized array."""
+    X = np.load(io.BytesIO(X_bytes), allow_pickle=True)
+    return compute_shap_values(_model, X, list(feature_names))
 
 
 def _shap_summary_plot(shap_values: np.ndarray, X: np.ndarray, feature_names: list) -> plt.Figure:
-    """
-    Create a SHAP beeswarm summary plot.
-
-    Parameters
-    ----------
-    shap_values : np.ndarray
-        SHAP value matrix.
-    X : np.ndarray
-        Feature matrix.
-    feature_names : list
-        Feature names.
-
-    Returns
-    -------
-    plt.Figure
-        Matplotlib figure.
-    """
-    import shap
-
-    plt.figure(figsize=(10, 7))
+    """Create a SHAP beeswarm summary plot without leaking memory."""
+    fig = plt.figure(figsize=(10, 7))
     shap.summary_plot(shap_values, X, feature_names=feature_names, show=False, plot_size=None)
-    fig = plt.gcf()
     plt.tight_layout()
     return fig
 
 
 def _shap_bar_plot(importance_df: pd.DataFrame) -> plt.Figure:
-    """
-    Create a SHAP-style horizontal bar plot of top features.
-
-    Parameters
-    ----------
-    importance_df : pd.DataFrame
-        Output of :func:`get_top_features`.
-
-    Returns
-    -------
-    plt.Figure
-        Matplotlib figure.
-    """
+    """Create a SHAP-style horizontal bar plot."""
     fig, ax = plt.subplots(figsize=(10, 6))
     sorted_df = importance_df.sort_values("mean_abs_shap", ascending=True)
     ax.barh(sorted_df["feature"], sorted_df["mean_abs_shap"], color="#1E3A5F")
@@ -96,23 +69,7 @@ def _shap_bar_plot(importance_df: pd.DataFrame) -> plt.Figure:
 
 
 def _shap_waterfall(shap_values_row: np.ndarray, feature_names: list, max_display: int = 10) -> plt.Figure:
-    """
-    Create a waterfall-like chart for an individual prediction.
-
-    Parameters
-    ----------
-    shap_values_row : np.ndarray
-        SHAP values for a single record.
-    feature_names : list
-        Feature names.
-    max_display : int, default=10
-        Maximum features to display.
-
-    Returns
-    -------
-    plt.Figure
-        Matplotlib figure.
-    """
+    """Create a waterfall-like chart for an individual prediction."""
     sorted_idx = np.argsort(np.abs(shap_values_row))[::-1][:max_display]
     top_features = [feature_names[i] for i in sorted_idx]
     top_values = shap_values_row[sorted_idx]
@@ -132,41 +89,46 @@ def _shap_waterfall(shap_values_row: np.ndarray, feature_names: list, max_displa
 
 
 def render(artifacts: dict, predictions_df: pd.DataFrame) -> None:
-    """
-    Render the explainability page.
-
-    Parameters
-    ----------
-    artifacts : dict
-        Loaded model artifacts.
-    predictions_df : pd.DataFrame
-        Predictions dataframe.
-    """
     st.title("🔍 Model Explainability (SHAP)")
     st.markdown(
         "Understand what drives churn predictions with global and individual SHAP explanations."
     )
 
     model = artifacts["model"]
-    encoders = artifacts["encoders"]
-    scaler = artifacts["scaler"]
     feature_names = artifacts["feature_names"]
 
-    # Re-preprocess full dataset for SHAP analysis
-    with st.spinner("Preparing data for SHAP analysis..."):
-        preprocessed = preprocess_data(predictions_df, fit=False, save_artifacts=False)
-        X = preprocessed["X_full"]
+    try:
+        df_hash = str(hash(tuple(predictions_df["customerID"].astype(str).head(500))))
+        X = _cached_preprocess(df_hash, predictions_df, False, False)
+    except Exception as exc:
+        st.error(f"Could not preprocess data for SHAP: {exc}")
+        return
 
-    # Use a sample to keep SHAP fast
     sample_size = min(500, X.shape[0])
     rng = np.random.default_rng(42)
     sample_idx = rng.choice(X.shape[0], size=sample_size, replace=False)
     X_sample = X[sample_idx]
 
-    with st.spinner("Computing SHAP values (this can take a moment)..."):
-        shap_values = cached_shap(id(model), model, X_sample, feature_names)
+    buf = io.BytesIO()
+    np.save(buf, X_sample)
+    X_bytes = buf.getvalue()
 
-    importance_df = get_top_features(shap_values, feature_names, top_n=10)
+    with st.spinner("Computing SHAP values (this can take a moment)..."):
+        try:
+            shap_values = cached_shap(id(model), model, X_bytes, tuple(feature_names))
+        except Exception as exc:
+            st.error(f"SHAP computation failed: {exc}")
+            st.info(
+                "SHAP computation requires the model's underlying library. "
+                "Ensure xgboost, lightgbm, or scikit-learn is installed."
+            )
+            return
+
+    try:
+        importance_df = get_top_features(shap_values, feature_names, top_n=10)
+    except Exception as exc:
+        st.warning(f"Could not compute feature importance: {exc}")
+        return
 
     # ------------------------------------------------------------------------
     # Global explanations
@@ -179,11 +141,10 @@ def render(artifacts: dict, predictions_df: pd.DataFrame) -> None:
 
     try:
         fig_bar = _shap_bar_plot(importance_df)
-        st.pyplot(fig_bar)
-
-        # Save and provide download
         bar_path = REPORTS_DIR / "shap_bar_plot.png"
         fig_bar.savefig(bar_path, dpi=150, bbox_inches="tight")
+        st.pyplot(fig_bar)
+        plt.close(fig_bar)
         with open(bar_path, "rb") as f:
             st.download_button(
                 "📥 Download Bar Plot (PNG)",
@@ -205,9 +166,10 @@ def render(artifacts: dict, predictions_df: pd.DataFrame) -> None:
     )
     try:
         fig_summary = _shap_summary_plot(shap_values, X_sample, feature_names)
-        st.pyplot(fig_summary)
         summary_path = REPORTS_DIR / "shap_summary_plot.png"
         fig_summary.savefig(summary_path, dpi=150, bbox_inches="tight")
+        st.pyplot(fig_summary)
+        plt.close(fig_summary)
         with open(summary_path, "rb") as f:
             st.download_button(
                 "📥 Download Summary Plot (PNG)",
@@ -233,17 +195,25 @@ def render(artifacts: dict, predictions_df: pd.DataFrame) -> None:
 
     if st.button("🔍 Explain This Customer"):
         try:
-            idx = predictions_df[predictions_df["customerID"].astype(str) == selected_id].index[0]
-            row_shap = shap_values[np.isin(sample_idx, idx)]
+            match_idx = predictions_df[predictions_df["customerID"].astype(str) == selected_id].index
+            if len(match_idx) == 0:
+                st.error(f"Customer ID {selected_id} not found.")
+                return
+            idx = match_idx[0]
+            in_sample = np.isin(sample_idx, idx)
+            row_shap = shap_values[in_sample]
             if row_shap.size == 0:
-                # Recompute for this row using the same preprocess
                 single_x = X[idx: idx + 1]
                 row_shap_full = compute_shap_values(model, single_x, feature_names)
                 row_shap = row_shap_full[0]
                 feature_values = single_x[0]
             else:
                 row_shap = row_shap[0]
-                feature_values = X_sample[np.where(sample_idx == idx)[0][0]]
+                loc = np.where(sample_idx == idx)[0]
+                if len(loc) > 0:
+                    feature_values = X_sample[loc[0]]
+                else:
+                    feature_values = X[idx]
 
             explanation = explain_individual(
                 row_shap, feature_names, feature_values, top_n=5
@@ -274,16 +244,17 @@ def render(artifacts: dict, predictions_df: pd.DataFrame) -> None:
                     f"(decreases churn likelihood)"
                 )
 
-        # Waterfall chart
         try:
-            fig_wf = _shap_waterfall(
-                np.array(
-                    [d["shap_value"] for d in explanation["drivers"]]
-                    + [f["shap_value"] for f in explanation["protective_factors"]]
-                ),
-                [d["feature"] for d in explanation["drivers"]]
-                + [f["feature"] for f in explanation["protective_factors"]],
-            )
-            st.pyplot(fig_wf)
+            drivers_vals = [d["shap_value"] for d in explanation["drivers"]]
+            protective_vals = [f["shap_value"] for f in explanation["protective_factors"]]
+            drivers_names = [d["feature"] for d in explanation["drivers"]]
+            protective_names = [f["feature"] for f in explanation["protective_factors"]]
+            if drivers_vals or protective_vals:
+                fig_wf = _shap_waterfall(
+                    np.array(drivers_vals + protective_vals),
+                    drivers_names + protective_names,
+                )
+                st.pyplot(fig_wf)
+                plt.close(fig_wf)
         except Exception as exc:
             st.warning(f"Could not render waterfall: {exc}")
