@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.pkl
+.venv/
+venv/
+models/
+reports/
+streamlit.log
+.DS_Store
